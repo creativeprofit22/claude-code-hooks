@@ -1,13 +1,18 @@
 #!/bin/bash
 # Desktop Notification — pops a notification when Claude needs attention
 # Notification hook
+# Cross-platform: Linux, macOS, WSL2
 
-# Try multiple notification methods for WSL2 compatibility
 notify() {
   local title="$1"
   local body="$2"
 
-  # Method 1: PowerShell toast notification (works in WSL2)
+  # Method 1: macOS native notification
+  if command -v osascript &>/dev/null; then
+    osascript -e "display notification \"$body\" with title \"$title\"" 2>/dev/null && return 0
+  fi
+
+  # Method 2: PowerShell toast notification (WSL2)
   if command -v powershell.exe &>/dev/null; then
     powershell.exe -Command "
       [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > \$null
@@ -20,12 +25,12 @@ notify() {
     " 2>/dev/null && return 0
   fi
 
-  # Method 2: notify-send (if X server or WSLg available)
+  # Method 3: notify-send (Linux with display server / WSLg)
   if command -v notify-send &>/dev/null; then
     notify-send "$title" "$body" 2>/dev/null && return 0
   fi
 
-  # Method 3: Terminal bell as last resort
+  # Method 4: Terminal bell as last resort
   echo -e "\a"
 }
 

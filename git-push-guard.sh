@@ -1,6 +1,7 @@
 #!/bin/bash
 # Git Push Guard — blocks force-pushes to main/master
 # PreToolUse hook for Bash tool
+# Cross-platform: Linux, macOS, WSL2
 
 INPUT=$(cat)
 TOOL=$(echo "$INPUT" | jq -r '.tool_name // empty')
@@ -21,26 +22,35 @@ block() {
 }
 
 # Only care about git push commands
-if ! echo "$CMD" | grep -qP '\bgit\s+push\b'; then
+if [[ ! "$CMD" =~ git[[:space:]]+push ]]; then
   exit 0
 fi
 
-# Block force-push flags
-if echo "$CMD" | grep -qP '\bgit\s+push\b.*(\s--force\b|\s-f\b|\s--force-with-lease\b)'; then
-  # Check if targeting main or master
-  if echo "$CMD" | grep -qP '\bgit\s+push\b.*\b(main|master)\b'; then
+# Check for force-push flags anywhere in the command
+IS_FORCE=false
+if [[ "$CMD" =~ (--force-with-lease|--force|-f)(\ |$) ]]; then
+  IS_FORCE=true
+fi
+
+if [[ "$IS_FORCE" == true ]]; then
+  # Check if main or master is mentioned
+  if [[ "$CMD" =~ [[:space:]](main|master)($|[[:space:]]|:) ]]; then
     block "Force-push to main/master is blocked. This rewrites shared history."
   fi
 
-  # If no branch specified, it might default to current — warn but allow
-  # (the user's current branch might be main)
-  if ! echo "$CMD" | grep -qP '\bgit\s+push\s+\S+\s+\S+'; then
+  # Strip flags to find positional args (remote + branch)
+  # Remove "git push", then remove all --flag and -x style flags
+  POSITIONAL=$(echo "$CMD" | sed 's/git[[:space:]]*push//; s/--[a-zA-Z][a-zA-Z-]*//g; s/[[:space:]]-[a-zA-Z]//g' | xargs)
+  ARG_COUNT=$(echo "$POSITIONAL" | wc -w)
+
+  # If fewer than 2 positional args (remote + branch), block — could default to main
+  if [[ $ARG_COUNT -lt 2 ]]; then
     block "Force-push without explicit branch — could hit main/master. Specify the branch explicitly."
   fi
 fi
 
 # Block push --delete on main/master
-if echo "$CMD" | grep -qP '\bgit\s+push\b.*--delete\b.*\b(main|master)\b'; then
+if [[ "$CMD" =~ git[[:space:]]+push.*--delete.*[[:space:]](main|master)($|[[:space:]]) ]]; then
   block "Deleting remote main/master branch is blocked."
 fi
 

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Nuke Guard — blocks destructive commands before they execute
 # PreToolUse hook for Bash tool
+# Cross-platform: Linux, macOS, WSL2
 
 INPUT=$(cat)
 TOOL=$(echo "$INPUT" | jq -r '.tool_name // empty')
@@ -22,70 +23,71 @@ block() {
 }
 
 # --- Fork bombs ---
-if echo "$CMD" | grep -qP ':\(\)\s*\{.*:\|:.*&.*\}\s*;'; then
+if [[ "$CMD" =~ :\(\)[[:space:]]*\{.*:\|:.*\&.*\}\; ]]; then
   block "Fork bomb detected"
 fi
 
 # --- Disk formatting / overwriting ---
-if echo "$CMD" | grep -qiP '\bmkfs\b'; then
+if [[ "$CMD" =~ (^|[^a-zA-Z])mkfs($|[^a-zA-Z]) ]]; then
   block "Filesystem formatting command (mkfs)"
 fi
 
-if echo "$CMD" | grep -qiP '\bdd\b.*\bof=/dev/'; then
+if [[ "$CMD" =~ (^|[^a-zA-Z])dd[[:space:]].*of=/dev/ ]]; then
   block "Direct disk write (dd to device)"
 fi
 
-# --- rm with force+recursive outside project ---
-if echo "$CMD" | grep -qP '\brm\b.*-[a-zA-Z]*r[a-zA-Z]*f|rm\b.*-[a-zA-Z]*f[a-zA-Z]*r'; then
+# --- rm with force+recursive ---
+if [[ "$CMD" =~ (^|[^a-zA-Z])rm[[:space:]]+-[a-zA-Z]*r[a-zA-Z]*f || "$CMD" =~ (^|[^a-zA-Z])rm[[:space:]]+-[a-zA-Z]*f[a-zA-Z]*r ]]; then
+
   # Block rm -rf / or rm -rf /*
-  if echo "$CMD" | grep -qP '\brm\s+(-[a-zA-Z]*\s+)*(/|/\*)(\s|$)'; then
+  if [[ "$CMD" =~ rm[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*(\/|\/*)[[:space:]]*$ ]] || \
+     [[ "$CMD" =~ rm[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*\/\* ]]; then
     block "Attempted to rm -rf root filesystem"
   fi
 
-  # Block rm -rf ~ or $HOME or /home/username
-  if echo "$CMD" | grep -qP '\brm\s+(-[a-zA-Z]*\s+)*(~|\$HOME|\$\{HOME\}|/home/\w+)(\s|/?\s*$|/\*\s*$)'; then
+  # Block rm -rf ~ or $HOME or /home/<user> or /Users/<user> (macOS)
+  if [[ "$CMD" =~ rm[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*(~|\$HOME|\$\{HOME\}|/home/[a-zA-Z0-9_]+|/Users/[a-zA-Z0-9_]+)([[:space:]]|/?[[:space:]]*$|/\*) ]]; then
     block "Attempted to rm -rf home directory"
   fi
 
-  # Block rm -rf on mount points / drives
-  if echo "$CMD" | grep -qP '\brm\s+(-[a-zA-Z]*\s+)*/mnt/[a-zA-Z](\s|/?\s*$|/\*\s*$)'; then
+  # Block rm -rf on mount points / drives (WSL: /mnt/X, macOS: /Volumes/Name)
+  if [[ "$CMD" =~ rm[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*(/mnt/[a-zA-Z]|/Volumes/[a-zA-Z][a-zA-Z0-9_-]*)([[:space:]]|/?[[:space:]]*$|/\*) ]]; then
     block "Attempted to rm -rf an entire mounted drive"
   fi
 
   # Block --no-preserve-root
-  if echo "$CMD" | grep -qP -- '--no-preserve-root'; then
+  if [[ "$CMD" =~ --no-preserve-root ]]; then
     block "Used --no-preserve-root flag"
   fi
 fi
 
-# --- Standalone dangerous rm targets (even without -rf flags) ---
-if echo "$CMD" | grep -qP -- '\brm\s+.*--no-preserve-root'; then
+# --- Standalone --no-preserve-root (even without -rf) ---
+if [[ "$CMD" =~ (^|[^a-zA-Z])rm[[:space:]].*--no-preserve-root ]]; then
   block "Used --no-preserve-root flag"
 fi
 
 # --- Dangerous git operations outside a repo context ---
-if echo "$CMD" | grep -qP '\bgit\s+clean\s+.*-[a-zA-Z]*f[a-zA-Z]*d|\bgit\s+clean\s+.*-[a-zA-Z]*d[a-zA-Z]*f'; then
-  # git clean -fd or -fdx — only block if it looks like it's targeting outside current dir
-  if echo "$CMD" | grep -qP '\bgit\s+(-C\s+\S+\s+)?clean\s+.*-[a-zA-Z]*f'; then
-    # Allow within project (git clean in cwd is fine), block if -C points somewhere scary
-    if echo "$CMD" | grep -qP '\bgit\s+-C\s+(/|~|\$HOME|/home/reaver47|/mnt/[a-zA-Z])\s'; then
-      block "git clean -fd targeting a dangerous path"
-    fi
+if [[ "$CMD" =~ (^|[^a-zA-Z])git[[:space:]]+clean[[:space:]]+-[a-zA-Z]*f[a-zA-Z]*d ]] || \
+   [[ "$CMD" =~ (^|[^a-zA-Z])git[[:space:]]+clean[[:space:]]+-[a-zA-Z]*d[a-zA-Z]*f ]]; then
+  # Block if -C points somewhere scary
+  if [[ "$CMD" =~ git[[:space:]]+-C[[:space:]]+(\/|~|\$HOME|/home/[a-zA-Z]|/Users/[a-zA-Z]|/mnt/[a-zA-Z]|/Volumes/[a-zA-Z]) ]]; then
+    block "git clean -fd targeting a dangerous path"
   fi
 fi
 
 # --- chmod/chown on system dirs ---
-if echo "$CMD" | grep -qP '\b(chmod|chown)\s+.*-[a-zA-Z]*R.*\s+(/|/etc|/usr|/var|/boot|/sys|/proc)(\s|$)'; then
+if [[ "$CMD" =~ (chmod|chown)[[:space:]]+-[a-zA-Z]*R.*[[:space:]]+(\/|/etc|/usr|/var|/boot|/sys|/proc|/System|/Library)([[:space:]]|$) ]]; then
   block "Recursive permission change on system directory"
 fi
 
 # --- Wiping partition tables ---
-if echo "$CMD" | grep -qiP '\b(fdisk|parted|gdisk|sgdisk)\b.*(/dev/)'; then
+if [[ "$CMD" =~ (fdisk|parted|gdisk|sgdisk|diskutil)[[:space:]].*(/dev/|/disk) ]]; then
   block "Partition table modification"
 fi
 
 # --- Shutdown/reboot ---
-if echo "$CMD" | grep -qP '\b(shutdown|reboot|halt|poweroff|init\s+[06])\b'; then
+if [[ "$CMD" =~ (^|[^a-zA-Z])(shutdown|reboot|halt|poweroff)([[:space:]]|$) ]] || \
+   [[ "$CMD" =~ (^|[^a-zA-Z])init[[:space:]]+[06]($|[^0-9]) ]]; then
   block "System shutdown/reboot command"
 fi
 

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Protected Files Guard — blocks edits to sensitive files
 # PreToolUse hook for Edit|Write tools
+# Cross-platform: Linux, macOS, WSL2
 
 INPUT=$(cat)
 TOOL=$(echo "$INPUT" | jq -r '.tool_name // empty')
@@ -44,9 +45,14 @@ if [[ "$FILE" == */.ssh/* || "$FILE" == */.gnupg/* ]]; then
   block "Editing SSH/GPG key material — never touch these."
 fi
 
-# --- System config ---
-if [[ "$FILE" == /etc/* || "$FILE" == /boot/* ]]; then
+# --- System config (Linux + macOS) ---
+if [[ "$FILE" == /etc/* || "$FILE" == /boot/* || "$FILE" == /Library/* || "$FILE" == /System/* ]]; then
   block "Editing system configuration file — ask the user to confirm first."
+fi
+
+# --- macOS Keychain ---
+if [[ "$BASENAME" == *.keychain* || "$BASENAME" == *.keychain-db ]]; then
+  block "Editing macOS Keychain file — never touch these."
 fi
 
 # --- Credentials files ---
